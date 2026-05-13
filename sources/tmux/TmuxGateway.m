@@ -460,6 +460,62 @@ static NSString *kCommandTimestamp = @"timestamp";
     [delegate_ tmuxSessionPasteDidChange:components[1]];
 }
 
+// Detect OSC 52 clipboard queries sent by tmux (e.g., from refresh-client -l).
+// Format: ESC ] 52 ; <selection> ; ? <terminator>
+// where terminator is BEL (0x07) or ST (ESC \).
+- (BOOL)isOSC52Query:(NSData *)data {
+    const uint8_t *bytes = data.bytes;
+    NSUInteger length = data.length;
+    // Minimum: ESC ] 5 2 ; <sel> ; ? <terminator>
+    if (length < 8) {
+        return NO;
+    }
+    if (bytes[0] != 0x1b || bytes[1] != ']') {
+        return NO;
+    }
+    if (bytes[2] != '5' || bytes[3] != '2' || bytes[4] != ';') {
+        return NO;
+    }
+    // Find the second ';' after the selection parameter
+    NSUInteger pos = 5;
+    while (pos < length && bytes[pos] != ';') {
+        pos++;
+    }
+    if (pos >= length) {
+        return NO;
+    }
+    // Check for '?' after the second ';'
+    pos++;
+    if (pos >= length || bytes[pos] != '?') {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)handleOSC52Query:(NSData *)data {
+    if (![self versionAtLeastDecimalNumberWithString:@"3.2"]) {
+        DLog(@"Ignoring OSC 52 query from tmux < 3.2");
+        return;
+    }
+    const uint8_t *bytes = data.bytes;
+    NSUInteger length = data.length;
+    // Parse selection parameter between first and second ';'
+    NSUInteger selStart = 5;  // after "ESC ] 5 2 ;"
+    NSUInteger pos = selStart;
+    while (pos < length && bytes[pos] != ';') {
+        pos++;
+    }
+    if (pos >= length) {
+        DLog(@"Malformed OSC 52 query");
+        return;
+    }
+    NSString *selection = [[NSString alloc] initWithBytes:bytes + selStart
+                                                   length:pos - selStart
+                                                 encoding:NSASCIIStringEncoding];
+    DLog(@"OSC 52 clipboard query for selection: %@", selection);
+    [delegate_ tmuxHandleOSC52Query:selection];
+}
+
 - (void)parsePauseCommand:(NSString *)command {
     NSArray<NSString *> *components = [command captureComponentsMatchedByRegex:@"^%pause %([0-9]+)$"];
     if (components.count != 2) {
@@ -843,6 +899,8 @@ static NSString *kCommandTimestamp = @"timestamp";
         TmuxLog(@"Ignore %@", command);
     } else if ([command hasPrefix:@"%paste-buffer-changed "]) {
         if (acceptNotifications_) [self parsePasedChangedCommand:command];
+    } else if ([self isOSC52Query:data]) {
+        if (acceptNotifications_) [self handleOSC52Query:data];
     } else if ([command hasPrefix:@"%exit "] ||
                [command isEqualToString:@"%exit"]) {
         TmuxLog(@"tmux exit message: %@", command);

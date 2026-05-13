@@ -646,6 +646,7 @@ typedef NS_ENUM(NSUInteger, PTYSessionTurdType) {
     BOOL _profileDidChange;
     NSInteger _estimatedThroughput;
     iTermPasteboardReporter *_pasteboardReporter;
+    NSString *_pendingGatewayOSC52Selection;
     iTermSSHState _sshState;
     // Stored browser interaction state for restoration
     NSDictionary *_savedBrowserState;
@@ -1151,6 +1152,7 @@ ITERM_WEAKLY_REFERENCEABLE
     [_config release];
     [_expect release];
     [_pasteboardReporter release];
+    [_pendingGatewayOSC52Selection release];
     [_conductor release];
     [_sshWriteQueue release];
     [_savedBrowserState release];
@@ -9993,6 +9995,33 @@ typedef NS_ENUM(NSUInteger, PTYSessionTmuxReport) {
     } else {
         [[[[iTermController sharedInstance] currentTerminal] currentSession] askToMirrorTmuxPasteBuffer];
     }
+}
+
+- (void)tmuxHandleOSC52Query:(NSString *)selection {
+    DLog(@"tmuxHandleOSC52Query: %@", selection);
+    [_tmuxGateway pauseTokenExecution];
+    if (!_pasteboardReporter) {
+        _pasteboardReporter = [[iTermPasteboardReporter alloc] init];
+        _pasteboardReporter.delegate = self;
+    }
+    [_pendingGatewayOSC52Selection release];
+    _pendingGatewayOSC52Selection = [selection copy];
+    __weak __typeof(self) weakSelf = self;
+    [_pasteboardReporter handleRequestWithPasteboard:selection completion:^{
+        __strong __typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf->_pendingGatewayOSC52Selection release];
+            strongSelf->_pendingGatewayOSC52Selection = nil;
+            [strongSelf->_tmuxGateway unpauseTokenExecution];
+        }
+    }];
+}
+
+- (void)sendOSC52ResponseToGateway:(NSString *)selection {
+    NSString *clipboardString = [NSString stringFromPasteboard] ?: @"";
+    NSString *base64 = [clipboardString base64EncodedWithEncoding:NSUTF8StringEncoding] ?: @"";
+    NSString *response = [NSString stringWithFormat:@"\033]52;%@;%@\033\\", selection, base64];
+    [_tmuxGateway write:response];
 }
 
 - (void)askToMirrorTmuxPasteBuffer {
@@ -23218,6 +23247,11 @@ getOptionKeyBehaviorLeft:(iTermOptionKeyBehavior *)left
 #pragma mark - iTermPasteboardReporterDelegate
 
 - (void)pasteboardReporter:(iTermPasteboardReporter *)sender reportPasteboard:(NSString *)pasteboard {
+    if (_pendingGatewayOSC52Selection) {
+        DLog(@"Responding to gateway OSC 52 query for selection: %@", _pendingGatewayOSC52Selection);
+        [self sendOSC52ResponseToGateway:_pendingGatewayOSC52Selection];
+        return;
+    }
     NSData *data = [_screen.terminalOutput reportPasteboard:pasteboard
                                                    contents:[NSString stringFromPasteboard] ?: @""];
     if (_tmuxController.shouldHandleOSC52Queries) {

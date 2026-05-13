@@ -70,6 +70,8 @@ extern NSString * const kTmuxGatewayErrorDomain;
 // Client tracking for OSC query support (tmux 3.6+)
 - (void)tmuxClientSessionChanged:(NSString *)clientName;
 - (void)tmuxClientDetached:(NSString *)clientName;
+// OSC 52 clipboard query from refresh-client -l (tmux 3.2+)
+- (void)tmuxHandleOSC52Query:(NSString *)selection;
 @end
 
 typedef NS_ENUM(NSInteger, ControlCommand) {
